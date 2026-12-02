@@ -1,5 +1,5 @@
 import { motion } from "framer-motion";
-import { Search, Download, FileBarChart, Power, FileSpreadsheet, MessageCircle, MoreVertical, Trash2, PowerOff, KeyRound } from "lucide-react";
+import { Search, Download, FileBarChart, Power, FileSpreadsheet, MessageCircle, MoreVertical, Trash2, PowerOff, KeyRound, ArrowLeftRight } from "lucide-react";
 import { useState, useEffect } from "react";
 import { useNavigate } from "react-router-dom";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
@@ -33,6 +33,55 @@ export default function Students() {
   const [chatLoadingFor, setChatLoadingFor] = useState<string | null>(null);
   const [resetPwdFor, setResetPwdFor] = useState<{ id: string; name: string; email: string } | null>(null);
   const isAdmin = role === "admin";
+  const [accessFor, setAccessFor] = useState<{ id: string; name: string; email: string; cpf: string } | null>(null);
+  const [accessType, setAccessType] = useState<"cpf" | "email">("cpf");
+  const [accessEmail, setAccessEmail] = useState("");
+
+  const openAccessDialog = (s: any) => {
+    const email = emailMap[s.user_id] || "";
+    const isCpf = /^cpf\d{11}@cooperado\.coopaiba\.com\.br$/i.test(email);
+    setAccessFor({ id: s.user_id, name: s.full_name || "Usuário", email, cpf: (s.cpf || "").replace(/\D/g, "") });
+    setAccessType(isCpf ? "email" : "cpf");
+    setAccessEmail(isCpf ? "" : email);
+  };
+
+  const changeAccessMut = useMutation({
+    mutationFn: async () => {
+      if (!accessFor) return;
+      let newEmail: string;
+      if (accessType === "cpf") {
+        if (accessFor.cpf.length !== 11) throw new Error("Este usuário não tem CPF válido cadastrado.");
+        newEmail = `cpf${accessFor.cpf}@cooperado.coopaiba.com.br`;
+      } else {
+        newEmail = accessEmail.trim().toLowerCase();
+        if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(newEmail)) throw new Error("Informe um e-mail válido.");
+        if (/@cooperado\.coopaiba\.com\.br$/.test(newEmail)) throw new Error("Use um e-mail real.");
+      }
+      if (newEmail === accessFor.email.toLowerCase()) throw new Error("O usuário já usa esse acesso.");
+      const { data, error } = await supabase.functions.invoke("admin-reset-password", {
+        body: { userId: accessFor.id, newEmail },
+      });
+      if (error) throw error;
+      if ((data as any)?.error) throw new Error((data as any).error);
+      return newEmail;
+    },
+    onSuccess: (newEmail) => {
+      if (accessFor && newEmail) setEmailMap((m) => ({ ...m, [accessFor.id]: newEmail }));
+      toast({
+        title: "Tipo de acesso alterado",
+        description: accessType === "cpf" ? "Agora o usuário entra com o CPF e a mesma senha." : `Agora o usuário entra com ${newEmail} e a mesma senha.`,
+      });
+      setAccessFor(null);
+    },
+    onError: (e: any) => {
+      const msg = String(e.message || "");
+      toast({
+        title: "Erro ao alterar acesso",
+        description: /already|registered|exists/i.test(msg) ? "Esse CPF ou e-mail já está em uso por outra conta." : msg,
+        variant: "destructive",
+      });
+    },
+  });
 
   const resetPasswordMut = useMutation({
     mutationFn: async (userId: string) => {
@@ -571,6 +620,18 @@ export default function Students() {
                          <span className="truncate" title={emailMap[s.user_id] || ""}>
                            {emailMap[s.user_id] || "—"}
                          </span>
+                         {role === "admin" && (
+                           <Button
+                             size="sm"
+                             variant="ghost"
+                             title="Alterar tipo de acesso (CPF ou e-mail)"
+                             className="h-7 mt-1 gap-1 px-2 text-xs"
+                             onClick={() => openAccessDialog(s)}
+                           >
+                             <ArrowLeftRight className="w-3 h-3" />
+                             {/^cpf\d{11}@cooperado\.coopaiba\.com\.br$/i.test(emailMap[s.user_id] || "") ? "Acesso: CPF" : "Acesso: e-mail"}
+                           </Button>
+                         )}
                        </td>
                         <td className="py-3 px-4">
                           {role === "admin" && (
@@ -703,6 +764,48 @@ export default function Students() {
               className="bg-destructive text-destructive-foreground hover:bg-destructive/90"
             >
               Excluir permanentemente
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
+
+      <AlertDialog open={!!accessFor} onOpenChange={(o) => !o && setAccessFor(null)}>
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>Alterar tipo de acesso</AlertDialogTitle>
+            <AlertDialogDescription>
+              Escolha como <strong>{accessFor?.name}</strong> vai entrar na plataforma. A senha continua a mesma.
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <div className="space-y-3">
+            <Select value={accessType} onValueChange={(v) => setAccessType(v as "cpf" | "email")}>
+              <SelectTrigger><SelectValue /></SelectTrigger>
+              <SelectContent>
+                <SelectItem value="cpf">Entrar com CPF</SelectItem>
+                <SelectItem value="email">Entrar com e-mail</SelectItem>
+              </SelectContent>
+            </Select>
+            {accessType === "cpf" ? (
+              <p className="text-sm text-muted-foreground">
+                {accessFor?.cpf.length === 11 ? <>CPF de acesso: <strong>{formatCpf(accessFor.cpf)}</strong></> : "Este usuário não tem CPF cadastrado."}
+              </p>
+            ) : (
+              <input
+                type="email"
+                value={accessEmail}
+                onChange={(e) => setAccessEmail(e.target.value)}
+                placeholder="email@exemplo.com"
+                className="w-full h-10 rounded-md border border-input bg-background px-3 text-sm"
+              />
+            )}
+          </div>
+          <AlertDialogFooter>
+            <AlertDialogCancel>Cancelar</AlertDialogCancel>
+            <AlertDialogAction
+              disabled={changeAccessMut.isPending}
+              onClick={(e) => { e.preventDefault(); changeAccessMut.mutate(); }}
+            >
+              {changeAccessMut.isPending ? "Salvando..." : "Salvar"}
             </AlertDialogAction>
           </AlertDialogFooter>
         </AlertDialogContent>
